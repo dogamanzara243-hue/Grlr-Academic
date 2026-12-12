@@ -1,14 +1,14 @@
 // =========================================================
-// MS-SCHOOL | 3. KATALOG, ERİŞİM KURALI VE DERS ODASI
+// GRLR-ACADEMIC | 3. KATALOG, ÖNE ÇIKANLAR, SSS VE DERS ODASI
+// Ne yapar: Öne çıkanları, kursları, SSS'yi, reklamları ve
+// ders odasındaki video/metin/kota/tamamlama akışını yönetir.
 // =========================================================
 
 let selectedCategoryFilter = 'ALL';
 let selectedAudienceFilter = 'ALL';
-let ytPlayerInstance = null;
-let ytApiLoaded = false;
 let lessonWatchTimer = null;
 let watchedSeconds = 0;
-let currentLessonVideoDone = false;
+let currentLessonReady = false;
 
 function canAccessCourse(course) {
   const audience = course?.audience_type || 'all';
@@ -17,7 +17,7 @@ function canAccessCourse(course) {
   return student.user_type === audience;
 }
 
-function getAudienceBadge(audience) {
+function getAudienceLabel(audience) {
   if (audience === 'civil') return 'Sivil Katılımcı';
   if (audience === 'corporate') return 'Kurumsal Personel';
   return 'Herkese Açık';
@@ -29,44 +29,88 @@ function extractYouTubeId(url) {
   return match ? match[1] : '';
 }
 
-function ensureYouTubeApi() {
-  if (ytApiLoaded || window.YT) {
-    ytApiLoaded = true;
-    return;
-  }
-  ytApiLoaded = true;
-  const tag = document.createElement('script');
-  tag.src = 'https://www.youtube.com/iframe_api';
-  document.head.appendChild(tag);
-}
-
-async function loadCatalogData() {
+async function loadPublicCatalog() {
   if (!sb) return;
 
-  const [catRes, courseRes, faqRes] = await Promise.all([
+  const [catRes, courseRes, faqRes, hiRes, adRes] = await Promise.all([
     sb.from('categories').select('*').order('name', { ascending: true }),
     sb.from('courses').select('*').order('created_at', { ascending: false }),
-    sb.from('faqs').select('*').order('created_at', { ascending: true })
+    sb.from('faqs').select('*').order('created_at', { ascending: true }),
+    sb.from('highlights').select('*').order('created_at', { ascending: false }),
+    sb.from('ads').select('*').order('created_at', { ascending: false })
   ]);
 
   categories = catRes.data || [];
   courses = courseRes.data || [];
   faqs = faqRes.data || [];
+  highlights = hiRes.data || [];
+  ads = adRes.data || [];
 
-  renderCategoryPills();
+  renderHighlights();
+  renderCategoryBar();
   renderCourses();
   renderFaqs();
+  renderAds();
+
   if (typeof populateAdminSelects === 'function') {
     populateAdminSelects();
   }
 }
 
-function renderCategoryPills() {
-  const container = document.getElementById('category-filter-bar');
-  if (!container) return;
+function renderHighlights() {
+  const box = document.getElementById('highlights-grid');
+  if (!box) return;
 
-  const allNames = ['ALL', ...categories.map(c => c.name)];
-  container.innerHTML = allNames.map(cat => {
+  if (!highlights.length) {
+    box.innerHTML = `<div class="col-span-full bg-white border border-slate-200 rounded-2xl p-5 text-xs text-slate-500">Henüz öne çıkan içerik eklenmemiş.</div>`;
+    return;
+  }
+
+  box.innerHTML = highlights.map(item => `
+    <div class="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm space-y-2.5">
+      ${item.image_url ? `<img src="${escapeHtml(item.image_url)}" alt="${escapeHtml(item.title)}" class="w-full h-36 object-cover rounded-xl" />` : ''}
+      <div class="font-extrabold text-slate-900 text-sm">${escapeHtml(item.title)}</div>
+      <p class="text-xs text-slate-600 leading-relaxed">${escapeHtml(item.description || '')}</p>
+    </div>
+  `).join('');
+}
+
+function renderAds() {
+  const topEl = document.getElementById('ads-slot-top');
+  const midEl = document.getElementById('ads-slot-middle');
+
+  const drawSlot = (target, list) => {
+    if (!target) return;
+    if (!list.length) {
+      target.innerHTML = '';
+      target.classList.add('hidden');
+      return;
+    }
+    target.classList.remove('hidden');
+    target.className = `grid grid-cols-1 ${list.length > 1 ? 'md:grid-cols-3' : 'md:grid-cols-1'} gap-3`;
+    target.innerHTML = list.map(ad => {
+      const inner = `
+        <div class="bg-white border border-slate-200 rounded-2xl p-3 shadow-sm h-full flex flex-col justify-between gap-2">
+          ${ad.image_url ? `<img src="${escapeHtml(ad.image_url)}" alt="${escapeHtml(ad.title || 'Reklam')}" class="w-full h-28 object-contain rounded-xl" />` : ''}
+          <div class="text-xs font-bold text-slate-700 text-center">${escapeHtml(ad.title || 'Duyuru')}</div>
+        </div>
+      `;
+      return ad.target_url
+        ? `<a href="${escapeHtml(ad.target_url)}" target="_blank" rel="noopener noreferrer" class="block hover:opacity-95 transition">${inner}</a>`
+        : inner;
+    }).join('');
+  };
+
+  drawSlot(topEl, ads.filter(a => (a.position || 'top') === 'top'));
+  drawSlot(midEl, ads.filter(a => a.position === 'middle'));
+}
+
+function renderCategoryBar() {
+  const bar = document.getElementById('category-filter-bar');
+  if (!bar) return;
+
+  const list = ['ALL', ...categories.map(c => c.name)];
+  bar.innerHTML = list.map(cat => {
     const active = selectedCategoryFilter === cat;
     const label = cat === 'ALL' ? 'Tüm Kategoriler' : cat;
     return `<button type="button" onclick="selectCategory('${escapeJs(cat)}')" class="px-3.5 py-1.5 rounded-full text-xs font-bold transition ${
@@ -77,12 +121,7 @@ function renderCategoryPills() {
 
 function selectCategory(cat) {
   selectedCategoryFilter = cat;
-  renderCategoryPills();
-  renderCourses();
-}
-
-function onAudienceFilterChange() {
-  selectedAudienceFilter = document.getElementById('audience-filter-select')?.value || 'ALL';
+  renderCategoryBar();
   renderCourses();
 }
 
@@ -90,44 +129,42 @@ function renderCourses() {
   const grid = document.getElementById('courses-grid');
   if (!grid) return;
 
-  const searchTerm = (document.getElementById('course-search-input')?.value || '').trim().toLowerCase();
+  selectedAudienceFilter = document.getElementById('audience-filter-select')?.value || 'ALL';
 
   const filtered = courses.filter(c => {
-    const catOk = selectedCategoryFilter === 'ALL' || (c.category || 'Genel') === selectedCategoryFilter;
-    const audOk = selectedAudienceFilter === 'ALL' || (c.audience_type || 'all') === selectedAudienceFilter;
-    const textOk = !searchTerm ||
-      String(c.title || '').toLowerCase().includes(searchTerm) ||
-      String(c.description || '').toLowerCase().includes(searchTerm);
-    return catOk && audOk && textOk;
+    const catMatch = selectedCategoryFilter === 'ALL' || (c.category || 'Genel') === selectedCategoryFilter;
+    const audMatch = selectedAudienceFilter === 'ALL' || (c.audience_type || 'all') === selectedAudienceFilter;
+    return catMatch && audMatch;
   });
 
   if (!filtered.length) {
-    grid.innerHTML = `<div class="col-span-full bg-white border border-slate-200 rounded-2xl p-8 text-center text-slate-500 text-sm">Seçilen kriterlere uygun eğitim bulunamadı.</div>`;
+    grid.innerHTML = `<div class="col-span-full bg-white border border-slate-200 rounded-2xl p-8 text-center text-sm text-slate-500">Bu filtreye uygun eğitim bulunamadı.</div>`;
     return;
   }
 
   grid.innerHTML = filtered.map(c => {
     const allowed = canAccessCourse(c);
-    const coverHtml = c.cover_image_url
-      ? `<img src="${escapeHtml(c.cover_image_url)}" alt="${escapeHtml(c.title)}" class="w-full h-40 object-cover rounded-xl mb-3" />`
-      : `<div class="w-full h-40 rounded-xl mb-3 bg-gradient-to-br from-slate-800 to-blue-900 flex items-center justify-center text-white font-bold text-lg px-4 text-center">${escapeHtml(c.title)}</div>`;
-
     return `
-      <div class="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm flex flex-col justify-between">
-        <div>
-          ${coverHtml}
-          <div class="flex items-center justify-between gap-2 mb-2">
-            <span class="text-[11px] font-bold px-2.5 py-1 rounded-full bg-blue-50 text-blue-800">${escapeHtml(c.category || 'Genel')}</span>
-            <span class="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">${escapeHtml(getAudienceBadge(c.audience_type))}</span>
+      <div class="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm flex flex-col justify-between gap-3">
+        <div class="space-y-2.5">
+          ${c.cover_image_url
+            ? `<img src="${escapeHtml(c.cover_image_url)}" alt="${escapeHtml(c.title)}" class="w-full h-40 object-cover rounded-xl" />`
+            : `<div class="w-full h-40 rounded-xl bg-gradient-to-br from-slate-800 to-blue-900 text-white font-extrabold flex items-center justify-center p-4 text-center">${escapeHtml(c.title)}</div>`
+          }
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] font-bold px-2.5 py-1 rounded-full bg-blue-50 text-blue-900">${escapeHtml(c.category || 'Genel')}</span>
+            <span class="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">${escapeHtml(getAudienceLabel(c.audience_type))}</span>
           </div>
-          <h3 class="font-bold text-slate-900 text-base mb-1">${escapeHtml(c.title)}</h3>
-          <p class="text-xs text-slate-600 line-clamp-3 mb-3">${escapeHtml(c.description || 'Eğitim açıklaması yakında eklenecektir.')}</p>
+          <h3 class="font-extrabold text-slate-900 text-base">${escapeHtml(c.title)}</h3>
+          <p class="text-xs text-slate-600 leading-relaxed">${escapeHtml(c.description || '')}</p>
+          ${c.resources_text ? `<div class="text-[11px] bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-2.5"><strong>Kaynaklar:</strong> ${escapeHtml(c.resources_text)}</div>` : ''}
         </div>
+
         <div class="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-          <span class="text-[11px] text-slate-500 font-semibold">Günlük Kota: ${Number(c.daily_limit || 5)} ders • Geçme: %${Number(c.passing_score || 70)}</span>
+          <span class="text-[11px] text-slate-500 font-semibold">Günlük Kota: ${Number(c.daily_limit || 5)} • Baraj: %${Number(c.passing_score || 70)}</span>
           <button type="button" onclick="openCourseClassroom('${escapeJs(c.id)}')" class="px-3.5 py-2 rounded-xl text-xs font-bold ${
             allowed ? 'bg-blue-900 hover:bg-blue-800 text-white' : 'bg-slate-200 text-slate-600'
-          }">${allowed ? 'Eğitime Gir' : 'Erişim Kısıtlı'}</button>
+          }">${allowed ? 'Eğitime Gir' : 'Kısıtlı'}</button>
         </div>
       </div>
     `;
@@ -135,21 +172,18 @@ function renderCourses() {
 }
 
 function renderFaqs() {
-  const container = document.getElementById('faq-list');
-  if (!container) return;
+  const listEl = document.getElementById('faq-list');
+  if (!listEl) return;
 
   if (!faqs.length) {
-    container.innerHTML = `<div class="bg-white border border-slate-200 rounded-2xl p-5 text-sm text-slate-500">Henüz sıkça sorulan soru eklenmemiş.</div>`;
+    listEl.innerHTML = `<div class="bg-white border border-slate-200 rounded-2xl p-4 text-xs text-slate-500">Henüz soru eklenmemiş.</div>`;
     return;
   }
 
-  container.innerHTML = faqs.map(f => `
-    <details class="bg-white border border-slate-200 rounded-2xl p-4 group">
-      <summary class="font-bold text-sm text-slate-900 cursor-pointer list-none flex items-center justify-between">
-        <span>${escapeHtml(f.question)}</span>
-        <span class="text-slate-400 group-open:rotate-180 transition-transform">▼</span>
-      </summary>
-      <p class="mt-3 pt-3 border-t border-slate-100 text-xs sm:text-sm text-slate-600 leading-relaxed">${escapeHtml(f.answer)}</p>
+  listEl.innerHTML = faqs.map((f, idx) => `
+    <details class="bg-white border border-slate-200 rounded-2xl p-4" ${idx === 0 ? 'open' : ''}>
+      <summary class="font-bold text-sm text-slate-900 cursor-pointer">${escapeHtml(f.question)}</summary>
+      <p class="mt-2 pt-2 border-t border-slate-100 text-xs sm:text-sm text-slate-600 leading-relaxed">${escapeHtml(f.answer)}</p>
     </details>
   `).join('');
 }
@@ -165,7 +199,7 @@ async function openCourseClassroom(courseId) {
   }
 
   if (!canAccessCourse(course)) {
-    showToast(`Bu eğitim yalnızca "${getAudienceBadge(course.audience_type)}" hedef kitlesine açıktır.`, true);
+    showToast(`Bu eğitim yalnızca "${getAudienceLabel(course.audience_type)}" grubuna açıktır.`, true);
     return;
   }
 
@@ -180,7 +214,7 @@ async function openCourseClassroom(courseId) {
   currentLessons = lessonsRes.data || [];
 
   if (!progRes.data) {
-    const initialRow = {
+    const newRow = {
       course_id: course.id,
       sicil_no: student.sicil_no,
       full_name: student.full_name,
@@ -195,46 +229,38 @@ async function openCourseClassroom(courseId) {
       passed: false,
       is_valid: true
     };
-    const { data: created } = await sb.from('user_progress').insert([initialRow]).select().single();
-    currentProgress = created || initialRow;
+    const { data: created } = await sb.from('user_progress').insert([newRow]).select().single();
+    currentProgress = created || newRow;
   } else {
     currentProgress = progRes.data;
   }
 
-  navigateView('classroom');
-  renderClassroomHeader();
-  renderLessonList();
+  document.getElementById('classroom-panel')?.classList.remove('hidden');
+  document.getElementById('classroom-panel')?.scrollIntoView({ behavior: 'smooth' });
+  updateClassroomStatus();
+  renderClassroomLessons();
   selectLesson(0);
 }
 
-function renderClassroomHeader() {
-  if (!currentCourse || !currentProgress) return;
-  const completed = Array.isArray(currentProgress.completed_lessons) ? currentProgress.completed_lessons : [];
-  const total = currentLessons.length;
-  const pct = total > 0 ? Math.round((completed.length / total) * 100) : 0;
+function closeClassroom() {
+  clearInterval(lessonWatchTimer);
+  document.getElementById('classroom-panel')?.classList.add('hidden');
+}
 
+function updateClassroomStatus() {
+  if (!currentCourse || !currentProgress) return;
+  const doneIds = Array.isArray(currentProgress.completed_lessons) ? currentProgress.completed_lessons : [];
+  const total = currentLessons.length;
   const dailyUsed = currentProgress.daily_date === todayISO() ? Number(currentProgress.daily_count || 0) : 0;
   const dailyLimit = Number(currentCourse.daily_limit || 5);
 
-  const titleEl = document.getElementById('classroom-course-title');
-  const descEl = document.getElementById('classroom-course-desc');
-  const resEl = document.getElementById('classroom-resources');
-  const progEl = document.getElementById('classroom-progress-text');
-  const quizBtn = document.getElementById('btn-start-quiz');
+  document.getElementById('classroom-course-title').textContent = currentCourse.title;
+  document.getElementById('classroom-progress-summary').textContent =
+    `Tamamlanan Ders: ${doneIds.length}/${total} • Bugünkü Kota: ${dailyUsed}/${dailyLimit} • Geçme Notu: %${Number(currentCourse.passing_score || 70)}`;
 
-  if (titleEl) titleEl.textContent = currentCourse.title;
-  if (descEl) descEl.textContent = currentCourse.description || '';
-  if (resEl) {
-    resEl.textContent = currentCourse.resources_text
-      ? `Kaynaklar / Ek Materyaller: ${currentCourse.resources_text}`
-      : '';
-    resEl.classList.toggle('hidden', !currentCourse.resources_text);
-  }
-  if (progEl) {
-    progEl.textContent = `Tamamlanan: ${completed.length}/${total} (%${pct}) • Bugünkü Kota: ${dailyUsed}/${dailyLimit}`;
-  }
+  const quizBtn = document.getElementById('btn-open-quiz');
   if (quizBtn) {
-    const allDone = total > 0 && completed.length >= total;
+    const allDone = total > 0 && doneIds.length >= total;
     quizBtn.disabled = !allDone;
     quizBtn.className = allDone
       ? 'px-4 py-2 rounded-xl text-xs font-bold bg-emerald-700 hover:bg-emerald-600 text-white'
@@ -242,112 +268,78 @@ function renderClassroomHeader() {
   }
 }
 
-function renderLessonList() {
+function renderClassroomLessons() {
   const listEl = document.getElementById('classroom-lesson-list');
   if (!listEl) return;
+  const doneIds = Array.isArray(currentProgress?.completed_lessons) ? currentProgress.completed_lessons : [];
 
-  const completed = Array.isArray(currentProgress?.completed_lessons) ? currentProgress.completed_lessons : [];
-
-  listEl.innerHTML = currentLessons.map((lesson, idx) => {
-    const isDone = completed.includes(lesson.id);
-    const isActive = idx === currentLessonIndex;
+  listEl.innerHTML = currentLessons.map((les, idx) => {
+    const isDone = doneIds.includes(les.id);
+    const active = idx === currentLessonIndex;
     return `
-      <button type="button" onclick="selectLesson(${idx})" class="w-full text-left px-3.5 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 transition ${
-        isActive ? 'bg-blue-900 text-white border-blue-900 font-bold' : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
+      <button type="button" onclick="selectLesson(${idx})" class="w-full text-left px-3.5 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+        active ? 'bg-blue-900 text-white border-blue-900 font-bold' : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
       }">
-        <span class="truncate">${idx + 1}. ${escapeHtml(lesson.title)}</span>
-        <span class="shrink-0 text-[11px] font-bold ${isActive ? 'text-amber-300' : (isDone ? 'text-emerald-600' : 'text-slate-400')}">${isDone ? '✓' : '•'}</span>
+        <span class="truncate">${idx + 1}. ${escapeHtml(les.title)}</span>
+        <span class="font-bold ${active ? 'text-amber-300' : (isDone ? 'text-emerald-600' : 'text-slate-400')}">${isDone ? '✓' : '•'}</span>
       </button>
     `;
   }).join('');
 }
 
-function clearLessonTimers() {
-  if (lessonWatchTimer) {
-    clearInterval(lessonWatchTimer);
-    lessonWatchTimer = null;
-  }
-}
-
 function selectLesson(index) {
-  clearLessonTimers();
+  clearInterval(lessonWatchTimer);
   watchedSeconds = 0;
-  currentLessonVideoDone = false;
+  currentLessonReady = false;
 
   if (!currentLessons.length) {
-    document.getElementById('lesson-title').textContent = 'Bu eğitime henüz ders eklenmemiş.';
-    document.getElementById('lesson-content').textContent = '';
-    document.getElementById('lesson-video-box').innerHTML = '';
+    document.getElementById('active-lesson-title').textContent = 'Bu eğitime henüz ders eklenmemiş.';
+    document.getElementById('active-lesson-content').textContent = '';
+    document.getElementById('active-lesson-video-wrap').innerHTML = '';
     return;
   }
 
   currentLessonIndex = Math.max(0, Math.min(index, currentLessons.length - 1));
   const lesson = currentLessons[currentLessonIndex];
-  const completed = Array.isArray(currentProgress?.completed_lessons) ? currentProgress.completed_lessons : [];
-  const alreadyDone = completed.includes(lesson.id);
+  const doneIds = Array.isArray(currentProgress?.completed_lessons) ? currentProgress.completed_lessons : [];
+  const alreadyDone = doneIds.includes(lesson.id);
 
-  document.getElementById('lesson-title').textContent = `${currentLessonIndex + 1}. ${lesson.title}`;
-  document.getElementById('lesson-content').textContent = lesson.content || '';
+  document.getElementById('active-lesson-title').textContent = `${currentLessonIndex + 1}. ${lesson.title}`;
+  document.getElementById('active-lesson-content').textContent = lesson.content || '';
 
-  const videoBox = document.getElementById('lesson-video-box');
+  const videoWrap = document.getElementById('active-lesson-video-wrap');
   const ytId = extractYouTubeId(lesson.video_url);
 
   if (ytId) {
-    ensureYouTubeApi();
-    videoBox.innerHTML = `<div id="yt-player-frame" class="w-full aspect-video rounded-xl overflow-hidden bg-black"></div>`;
-    const mountPlayer = () => {
-      if (window.YT && window.YT.Player) {
-        ytPlayerInstance = new window.YT.Player('yt-player-frame', {
-          videoId: ytId,
-          playerVars: { rel: 0, modestbranding: 1 },
-          events: {
-            onStateChange: (ev) => {
-              if (ev.data === window.YT.PlayerState.PLAYING) {
-                startWatchCounter(lesson.id, true);
-              } else if (ev.data === window.YT.PlayerState.ENDED) {
-                currentLessonVideoDone = true;
-                updateCompleteLessonButton(lesson.id, alreadyDone);
-              }
-            }
-          }
-        });
-      }
-    };
-    if (window.YT && window.YT.Player) {
-      mountPlayer();
-    } else {
-      window.onYouTubeIframeAPIReady = mountPlayer;
-    }
-    startWatchCounter(lesson.id, true);
+    videoWrap.innerHTML = `
+      <iframe class="w-full aspect-video rounded-xl bg-black"
+        src="https://www.youtube.com/embed/${ytId}?rel=0&modestbranding=1"
+        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+        allowfullscreen></iframe>
+    `;
   } else {
-    videoBox.innerHTML = '';
-    currentLessonVideoDone = true;
-    startWatchCounter(lesson.id, false);
+    videoWrap.innerHTML = '';
   }
 
-  updateCompleteLessonButton(lesson.id, alreadyDone);
-  renderLessonList();
-
-  const prevBtn = document.getElementById('btn-prev-lesson');
-  const nextBtn = document.getElementById('btn-next-lesson');
-  if (prevBtn) prevBtn.disabled = currentLessonIndex === 0;
-  if (nextBtn) nextBtn.disabled = currentLessonIndex >= currentLessons.length - 1;
-}
-
-function startWatchCounter(lessonId, hasVideo) {
-  clearLessonTimers();
-  const requiredSec = hasVideo ? 15 : 5;
+  // Ders inceleme süresi dolunca tamamlama butonunu açar
+  const neededSec = ytId ? 15 : 5;
   lessonWatchTimer = setInterval(() => {
     watchedSeconds += 1;
-    if (watchedSeconds >= requiredSec) {
-      currentLessonVideoDone = true;
-      const completed = Array.isArray(currentProgress?.completed_lessons) ? currentProgress.completed_lessons : [];
-      updateCompleteLessonButton(lessonId, completed.includes(lessonId));
+    if (watchedSeconds >= neededSec) {
+      currentLessonReady = true;
+      updateLessonActionButton(alreadyDone);
+      clearInterval(lessonWatchTimer);
     }
   }, 1000);
+
+  updateLessonActionButton(alreadyDone);
+  renderClassroomLessons();
+
+  document.getElementById('btn-prev-lesson').disabled = currentLessonIndex === 0;
+  document.getElementById('btn-next-lesson').disabled = currentLessonIndex >= currentLessons.length - 1;
 }
 
-function updateCompleteLessonButton(lessonId, alreadyDone) {
+function updateLessonActionButton(alreadyDone) {
   const btn = document.getElementById('btn-complete-lesson');
   if (!btn) return;
 
@@ -358,42 +350,40 @@ function updateCompleteLessonButton(lessonId, alreadyDone) {
     return;
   }
 
-  if (currentLessonVideoDone) {
-    btn.textContent = 'Dersi Tamamlandı Olarak İşaretle';
+  if (currentLessonReady) {
+    btn.textContent = 'Dersi Tamamlandı Olarak Kaydet';
     btn.disabled = false;
     btn.className = 'px-4 py-2 rounded-xl text-xs font-bold bg-blue-900 hover:bg-blue-800 text-white';
   } else {
-    btn.textContent = 'İçeriği / Videoyu Tamamlayın';
+    btn.textContent = 'İçeriği / Videoyu İnceleyin...';
     btn.disabled = true;
     btn.className = 'px-4 py-2 rounded-xl text-xs font-bold bg-slate-200 text-slate-500 cursor-not-allowed';
   }
 }
 
-async function completeCurrentLesson() {
+async function markCurrentLessonCompleted() {
   if (!currentCourse || !currentLessons[currentLessonIndex] || !currentProgress) return;
   const lesson = currentLessons[currentLessonIndex];
-  const completed = Array.isArray(currentProgress.completed_lessons) ? [...currentProgress.completed_lessons] : [];
-
-  if (completed.includes(lesson.id)) return;
+  const doneIds = Array.isArray(currentProgress.completed_lessons) ? [...currentProgress.completed_lessons] : [];
+  if (doneIds.includes(lesson.id)) return;
 
   const today = todayISO();
-  const dailyCount = currentProgress.daily_date === today ? Number(currentProgress.daily_count || 0) : 0;
+  const dailyUsed = currentProgress.daily_date === today ? Number(currentProgress.daily_count || 0) : 0;
   const dailyLimit = Number(currentCourse.daily_limit || 5);
 
-  if (dailyCount >= dailyLimit) {
-    showToast(`Günlük ders tamamlama kotanız (${dailyLimit} ders) doldu. Yarın devam edebilirsiniz.`, true);
+  if (dailyUsed >= dailyLimit) {
+    showToast(`Günlük ders kotanız (${dailyLimit} ders) doldu. Yarın devam edebilirsiniz.`, true);
     return;
   }
 
-  completed.push(lesson.id);
-  const nextDailyCount = dailyCount + 1;
+  doneIds.push(lesson.id);
 
   const { data, error } = await sb
     .from('user_progress')
     .update({
-      completed_lessons: completed,
+      completed_lessons: doneIds,
       daily_date: today,
-      daily_count: nextDailyCount,
+      daily_count: dailyUsed + 1,
       updated_at: new Date().toISOString()
     })
     .eq('id', currentProgress.id)
@@ -406,16 +396,16 @@ async function completeCurrentLesson() {
   }
 
   currentProgress = data;
-  renderClassroomHeader();
-  renderLessonList();
-  updateCompleteLessonButton(lesson.id, true);
-  showToast('Ders tamamlandı olarak kaydedildi.');
+  updateClassroomStatus();
+  renderClassroomLessons();
+  updateLessonActionButton(true);
+  showToast('Ders tamamlandı.');
 }
 
-function goPrevLesson() {
+function prevLesson() {
   if (currentLessonIndex > 0) selectLesson(currentLessonIndex - 1);
 }
 
-function goNextLesson() {
+function nextLesson() {
   if (currentLessonIndex < currentLessons.length - 1) selectLesson(currentLessonIndex + 1);
-      }
+}
